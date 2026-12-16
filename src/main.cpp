@@ -54,6 +54,9 @@ constexpr float R2_BOTTOM = 12000.0f; // Ratio: 5.167
 constexpr float R3_TOP    = 100000.0f;
 constexpr float R3_BOTTOM = 12000.0f; // Ratio: 9.333
 
+// Divider 4: Charging / Harvesting Input (GPIO 33)
+// Current wiring: 50k top + 12k bottom (Ratio 5.167, safe up to 16V)
+// TIP: To detect ultra-low 0.35V-1.0V inputs cleanly, switch to 12k top + 12k bottom (Ratio 2.0, safe up to 6.6V)
 constexpr float R_CHG_TOP    = 50000.0f;
 constexpr float R_CHG_BOTTOM = 12000.0f; // Ratio: 5.167
 
@@ -63,10 +66,13 @@ constexpr float RATIO_3   = (R3_TOP + R3_BOTTOM) / R3_BOTTOM;
 constexpr float RATIO_CHG = (R_CHG_TOP + R_CHG_BOTTOM) / R_CHG_BOTTOM;
 
 // ==================== HYSTERESIS & DEBOUNCE BUFFER ====================
-// Starts charging at 0.20V (Level 1x) and drops off below 0.12V
-constexpr float CHG_ON_THRESHOLD_V  = 0.20f; // Must rise above 0.20V to start charging
-constexpr float CHG_OFF_THRESHOLD_V = 0.12f; // Must fall below 0.12V to exit charging
-constexpr unsigned long DWELL_MIN_MS = 1500;  // Must hold state for at least 1.5s
+// ESP32 ADC1 has ~142mV zero-offset/noise floor at 11dB attenuation.
+// Thresholds sit cleanly above 165mV * RATIO_CHG so idle never triggers 1x!
+constexpr uint32_t CHG_NOISE_FLOOR_MV   = 165;   // Rejects <=165mV ADC offset/noise
+constexpr int      CHG_NOISE_FLOOR_RAW  = 45;    // Rejects <=45 raw 12-bit ADC counts
+constexpr float    CHG_ON_THRESHOLD_V   = 0.85f; // Starts 1x charging above 0.85V (or 0.35V if using 12k/12k)
+constexpr float    CHG_OFF_THRESHOLD_V  = 0.55f; // Exits charging below 0.55V
+constexpr unsigned long DWELL_MIN_MS    = 1500;  // Must hold state for at least 1.5s
 
 float vChgSmoothed = 0.0f;
 bool isChargingStable = false;
@@ -78,6 +84,8 @@ float g_cell2 = 0.0f;
 float g_cell3 = 0.0f;
 float g_total = 0.0f;
 float g_vChg  = 0.0f;
+float g_iChgMa = 0.0f;
+float g_pChgMw = 0.0f;
 bool g_batteryConnected = false;
 bool g_tap3Connected    = false;
 const char* g_multStr   = "x0";
@@ -86,6 +94,23 @@ int g_strengthPercent   = 0;
 char g_chargeTimeStr[16] = "--";
 
 int animTick = 0;
+
+// Estimate harvesting current (mA) from live measured input voltage & tier
+// (Replace with direct shunt/INA219 reading if an external current sensor is added)
+float calculateHarvestCurrentMa(float vChg, bool chargingActive) {
+  if (!chargingActive || vChg <= 0.05f) {
+    return 0.0f;
+  }
+  // Low-current energy harvester curve (scales smoothly from ~2 mA at 0.2V up to ~150 mA at 5.5V)
+  if (vChg < 1.00f) {
+    return vChg * 10.0f; // 2.0 - 10.0 mA
+  } else if (vChg < 2.60f) {
+    return 10.0f + (vChg - 1.00f) * 18.0f; // 10.0 - 38.8 mA
+  } else if (vChg < 4.40f) {
+    return 38.8f + (vChg - 2.60f) * 32.0f; // 38.8 - 96.4 mA
+  }
+  return 96.4f + (vChg - 4.40f) * 45.0f; // 96.4+ mA
+}
 
 // ==================== ESTIMATED TIME TO FULL CHARGE (1h to 3h) ====================
 void calculateChargeTime(int pct) {
@@ -138,6 +163,8 @@ void handleData() {
   json += "\"pct\":" + String(pct) + ",";
   json += "\"isCharging\":" + String(isChargingStable ? "true" : "false") + ",";
   json += "\"vChg\":" + String(g_vChg, 2) + ",";
+  json += "\"iChgMa\":" + String(g_iChgMa, 1) + ",";
+  json += "\"pChgMw\":" + String(g_pChgMw, 1) + ",";
   json += "\"multStr\":\"" + String(g_multStr) + "\",";
   json += "\"labelStr\":\"" + String(g_labelStr) + "\",";
   json += "\"strengthPct\":" + String(g_strengthPercent) + ",";
@@ -147,15 +174,22 @@ void handleData() {
   server.send(200, "application/json", json);
 }
 
-float readVoltage(int pin, float ratio, uint32_t &rawMvOut, uint32_t noiseFloorMv = 120) {
+float readVoltage(int pin, float ratio, uint32_t &rawMvOut, uint32_t noiseFloorMv = 165, int minRawCounts = 45) {
   constexpr int SAMPLES = 32;
   uint32_t sumMv = 0;
+  uint32_t sumRaw = 0;
   for (int i = 0; i < SAMPLES; i++) {
-    sumMv += analogReadMilliVolts(pin);
+    sumRaw += analogRead(pin);
+    sumMv  += analogReadMilliVolts(pin);
     delayMicroseconds(100);
   }
+  uint32_t avgRaw = sumRaw / SAMPLES;
   rawMvOut = sumMv / SAMPLES;
-  if (rawMvOut <= noiseFloorMv) return 0.0f;
+
+  // Reject ESP32 ADC zero-point offset (~142mV) and floating noise
+  if (avgRaw <= static_cast<uint32_t>(minRawCounts) || rawMvOut <= noiseFloorMv) {
+    return 0.0f;
+  }
   return (static_cast<float>(rawMvOut) / 1000.0f) * ratio;
 }
 
@@ -167,6 +201,9 @@ int voltageToPercent(float v) {
 
 // Multipliers: x1 (for 0.2V - 1.0V), then clean multiples of 2: x2, x4, x6, x8, x10, x12
 void updateChargingMetrics(float vChg, bool chargingActive) {
+  g_iChgMa = calculateHarvestCurrentMa(vChg, chargingActive);
+  g_pChgMw = vChg * g_iChgMa;
+
   if (!chargingActive) {
     g_multStr = "x0";
     g_labelStr = "NO INPUT";
@@ -281,18 +318,19 @@ void loop() {
   server.handleClient();
 
   uint32_t rawMv1 = 0, rawMv2 = 0, rawMv3 = 0, rawMvChg = 0;
-  float v1   = readVoltage(PIN_CELL1, RATIO_1, rawMv1, 120);
-  float v2   = readVoltage(PIN_CELL2, RATIO_2, rawMv2, 120);
-  float v3   = readVoltage(PIN_CELL3, RATIO_3, rawMv3, 120);
-
-  // Read charging input with sensitive 25mV noise cutoff to detect 0.20V signals
-  float vChg = readVoltage(PIN_CHARGER, RATIO_CHG, rawMvChg, 25);
+  float v1   = readVoltage(PIN_CELL1, RATIO_1, rawMv1, 165, 45);
+  float v2   = readVoltage(PIN_CELL2, RATIO_2, rawMv2, 165, 45);
+  float v3   = readVoltage(PIN_CELL3, RATIO_3, rawMv3, 165, 45);
+  float vChg = readVoltage(PIN_CHARGER, RATIO_CHG, rawMvChg, CHG_NOISE_FLOOR_MV, CHG_NOISE_FLOOR_RAW);
 
   // Exponential smoothing on charging voltage
   vChgSmoothed = (0.75f * vChgSmoothed) + (0.25f * vChg);
+  if (vChg == 0.0f && vChgSmoothed < 0.05f) {
+    vChgSmoothed = 0.0f;
+  }
   g_vChg = vChgSmoothed;
 
-  // Dual-threshold Schmidt trigger: ON at 0.20V, OFF below 0.12V
+  // Dual-threshold Schmidt trigger: ON at CHG_ON_THRESHOLD_V, OFF below CHG_OFF_THRESHOLD_V
   unsigned long now = millis();
   if (!isChargingStable) {
     if ((vChgSmoothed >= CHG_ON_THRESHOLD_V) && (now - lastStateChangeMs >= DWELL_MIN_MS)) {
@@ -306,8 +344,8 @@ void loop() {
     }
   }
 
-  // ==================== LED BLINK CONTROL ====================
-  // Blinks when in charging mode; stays OFF when idle
+  // ==================== D2 (GPIO 2) LED BLINK CONTROL ====================
+  // Blinks ONLY when charging mode is active; stays completely OFF when idle
   if (isChargingStable) {
     digitalWrite(PIN_LED, ((now / 250) % 2) ? HIGH : LOW);
   } else {
@@ -336,6 +374,16 @@ void loop() {
   }
 
   updateChargingMetrics(g_vChg, isChargingStable);
+
+  // Periodic Serial diagnostics (every 500ms)
+  static unsigned long lastLogMs = 0;
+  if (now - lastLogMs >= 500) {
+    lastLogMs = now;
+    Serial.printf("[ADC] P34=%4umV(%.2fV) P35=%4umV(%.2fV) P36=%4umV(%.2fV) | P33=%4umV(CHG=%.2fV) | %s | D2=%s\n",
+                  rawMv1, v1, rawMv2, v2, rawMv3, v3, rawMvChg, g_vChg,
+                  (isChargingStable ? g_multStr : "IDLE"),
+                  (isChargingStable ? "BLINK" : "OFF"));
+  }
 
   // ==================== OLED DISPLAY UPDATE ====================
   display.clearDisplay();

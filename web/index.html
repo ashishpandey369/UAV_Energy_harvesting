@@ -277,7 +277,7 @@
           <div id="oled-big-mult" class="chg-big-mult">x1</div>
           <div class="chg-meta-text">
             <div id="oled-chg-label">HARVEST x1</div>
-            <div style="font-size: 0.7rem; margin-top: 4px; color: #94a3b8;">ENERGY IN</div>
+            <div style="font-size: 0.7rem; margin-top: 4px; color: #94a3b8;">I: <span id="oled-chg-cur">0.0</span> mA</div>
           </div>
         </div>
         <div class="oled-power-bar">
@@ -326,8 +326,16 @@
         <div id="stat-vin" class="stat-val">0.00 V</div>
       </div>
       <div class="stat-box">
+        <div class="stat-label">HARVESTING CURRENT</div>
+        <div id="stat-cur" class="stat-val" style="color: var(--oled-blue);">0.0 mA</div>
+      </div>
+      <div class="stat-box">
         <div class="stat-label">HARVESTING MULTIPLIER</div>
         <div id="stat-mult" class="stat-val" style="color: var(--oled-amber);">x0</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">HARVESTING POWER</div>
+        <div id="stat-pwr" class="stat-val" style="color: var(--oled-cyan);">0.0 mW</div>
       </div>
       <div class="stat-box">
         <div class="stat-label">3S PACK TOTAL</div>
@@ -405,6 +413,7 @@
 
         document.getElementById('oled-big-mult').textContent = d.multStr;
         document.getElementById('oled-chg-label').textContent = d.labelStr;
+        document.getElementById('oled-chg-cur').textContent = (d.iChgMa || 0).toFixed(1);
         document.getElementById('oled-power-fill').style.width = d.strengthPct + "%";
         document.getElementById('oled-chg-vin').textContent = d.vChg.toFixed(2);
         document.getElementById('oled-chg-vbat').textContent = d.total.toFixed(2);
@@ -427,7 +436,9 @@
 
       // Stats cards
       document.getElementById('stat-vin').textContent = d.vChg.toFixed(2) + " V";
+      document.getElementById('stat-cur').textContent = (d.iChgMa || 0).toFixed(1) + " mA";
       document.getElementById('stat-mult').textContent = d.multStr;
+      document.getElementById('stat-pwr').textContent = (d.pChgMw || 0).toFixed(1) + " mW";
       document.getElementById('stat-total').textContent = d.total.toFixed(2) + " V";
       document.getElementById('stat-health').textContent = d.pct + "%";
     }
@@ -442,6 +453,11 @@
       else if (simV > 2.5) { m = "x4"; l = "HARVEST x4"; p = 55; time = "1h 55m"; }
       else if (simV > 1.0) { m = "x2"; l = "HARVEST x2"; p = 35; time = "2h 15m"; }
 
+      let simI = simV * 10.0;
+      if (simV >= 4.4) simI = 96.4 + (simV - 4.4) * 45.0;
+      else if (simV >= 2.6) simI = 38.8 + (simV - 2.6) * 32.0;
+      else if (simV >= 1.0) simI = 10.0 + (simV - 1.0) * 18.0;
+
       renderLive({
         battConnected: true,
         tap3Ok: true,
@@ -452,6 +468,8 @@
         pct: 90,
         isCharging: true,
         vChg: simV,
+        iChgMa: simI,
+        pChgMw: simV * simI,
         multStr: m,
         labelStr: l,
         strengthPct: p,

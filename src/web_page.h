@@ -277,7 +277,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
           <div id="oled-big-mult" class="chg-big-mult">x1</div>
           <div class="chg-meta-text">
             <div id="oled-chg-label">HARVEST x1</div>
-            <div style="font-size: 0.7rem; margin-top: 4px; color: #94a3b8;">ENERGY IN</div>
+            <div style="font-size: 0.7rem; margin-top: 4px; color: #94a3b8;">I: <span id="oled-chg-cur">0.0</span> mA</div>
           </div>
         </div>
         <div class="oled-power-bar">
@@ -326,8 +326,16 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         <div id="stat-vin" class="stat-val">0.00 V</div>
       </div>
       <div class="stat-box">
+        <div class="stat-label">HARVESTING CURRENT</div>
+        <div id="stat-cur" class="stat-val" style="color: var(--oled-blue);">0.0 mA</div>
+      </div>
+      <div class="stat-box">
         <div class="stat-label">HARVESTING MULTIPLIER</div>
         <div id="stat-mult" class="stat-val" style="color: var(--oled-amber);">x0</div>
+      </div>
+      <div class="stat-box">
+        <div class="stat-label">HARVESTING POWER</div>
+        <div id="stat-pwr" class="stat-val" style="color: var(--oled-cyan);">0.0 mW</div>
       </div>
       <div class="stat-box">
         <div class="stat-label">3S PACK TOTAL</div>
@@ -389,6 +397,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
           document.getElementById('oled-big-mult').textContent = d.multStr;
           document.getElementById('oled-chg-label').textContent = d.labelStr;
+          document.getElementById('oled-chg-cur').textContent = (d.iChgMa || 0).toFixed(1);
           document.getElementById('oled-power-fill').style.width = d.strengthPct + "%";
           document.getElementById('oled-chg-vin').textContent = d.vChg.toFixed(2);
           document.getElementById('oled-chg-vbat').textContent = d.total.toFixed(2);
@@ -410,7 +419,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
         }
 
         document.getElementById('stat-vin').textContent = d.vChg.toFixed(2) + " V";
+        document.getElementById('stat-cur').textContent = (d.iChgMa || 0).toFixed(1) + " mA";
         document.getElementById('stat-mult').textContent = d.multStr;
+        document.getElementById('stat-pwr').textContent = (d.pChgMw || 0).toFixed(1) + " mW";
         document.getElementById('stat-total').textContent = d.total.toFixed(2) + " V";
         document.getElementById('stat-health').textContent = d.pct + "%";
 
